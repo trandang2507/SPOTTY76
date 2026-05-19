@@ -1,0 +1,121 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserDoc(uid) {
+      return exists(userPath(uid));
+    }
+
+    function role() {
+      return signedIn() && hasUserDoc(request.auth.uid)
+        ? get(userPath(request.auth.uid)).data.role
+        : null;
+    }
+
+    function isAdmin() {
+      return role() == 'admin';
+    }
+
+    function isArtist() {
+      return role() == 'artist';
+    }
+
+    function ownsArtist(artistId) {
+      return signedIn() && artistId == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.role in ['user', 'artist']
+        && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt']);
+
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+
+      allow update: if isAdmin()
+        || (
+          signedIn()
+          && request.auth.uid == uid
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        );
+
+      allow delete: if isAdmin();
+
+      match /playlists/{playlistId} {
+        allow read, write: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      }
+
+      match /follows/{artistId} {
+        allow read, write: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      }
+    }
+
+    match /artists/{artistId} {
+      allow read: if true;
+
+      allow create: if isAdmin()
+        || (
+          isArtist()
+          && ownsArtist(artistId)
+          && request.resource.data.ownerUid == request.auth.uid
+        );
+
+      allow update: if isAdmin()
+        || (
+          isArtist()
+          && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == resource.data.ownerUid
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    match /tracks/{trackId} {
+      allow read: if resource.data.status == 'published'
+        || isAdmin()
+        || (signedIn() && resource.data.artistId == request.auth.uid);
+
+      allow create: if isArtist()
+        && request.resource.data.artistId == request.auth.uid
+        && request.resource.data.status in ['processing', 'published']
+        && request.resource.data.keys().hasOnly([
+          'title', 'artistId', 'artistName', 'genre', 'duration', 'bpm', 'color', 'seed',
+          'status', 'storagePath', 'streamUrl', 'fileName', 'fileType', 'playCount',
+          'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin()
+        || (
+          isArtist()
+          && resource.data.artistId == request.auth.uid
+          && request.resource.data.artistId == resource.data.artistId
+        )
+        || (
+          signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['playCount', 'lastPlayedAt'])
+        );
+
+      allow delete: if isAdmin()
+        || (isArtist() && resource.data.artistId == request.auth.uid);
+
+      match /listenEvents/{eventId} {
+        allow create: if true;
+        allow read, delete: if isAdmin();
+      }
+    }
+
+    match /charts/{chartId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
